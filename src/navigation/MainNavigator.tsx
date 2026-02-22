@@ -6,7 +6,7 @@ import { MainTabParamList, MainStackParamList } from '../types';
 import { Colors } from '../constants/colors';
 
 // Screens
-import HomeScreen from '../screens/main/HomeScreen';
+import DashboardScreen from '../screens/main/DashboardScreen';
 import MapScreen from '../screens/main/MapScreen';
 import CheckInScreen from '../screens/main/CheckInScreen';
 import FriendsScreen from '../screens/main/FriendsScreen';
@@ -44,9 +44,9 @@ function MainTabs() {
     >
       <Tab.Screen
         name="Home"
-        component={HomeScreen}
+        component={DashboardScreen}
         options={{
-          tabBarLabel: 'Feed',
+          tabBarLabel: 'Dashboard',
           tabBarIcon: ({ focused }) => <TabIcon emoji="🏠" focused={focused} />,
         }}
       />
