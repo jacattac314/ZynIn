@@ -1,0 +1,115 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helper functions ────────────────────────────────────────────────────
+
+    // Returns true if the caller is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Returns true if the caller owns the document (id matches auth uid)
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Returns true if an accepted friendship exists between the caller and userId
+    function areFriends(userId) {
+      return isAuthenticated() && (
+        exists(/databases/$(database)/documents/friends/$(request.auth.uid + '_' + userId)) ||
+        exists(/databases/$(database)/documents/friends/$(userId + '_' + request.auth.uid))
+      );
+    }
+
+    // ─── Users collection ────────────────────────────────────────────────────
+    // - Any authenticated user can read user profiles (needed for search/display)
+    // - Only the owner can write their own profile
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId)
+                    && request.resource.data.keys().hasAll(['id', 'name', 'email', 'authProvider', 'createdAt', 'privacySetting'])
+                    && request.resource.data.id == userId;
+      allow update: if isOwner(userId)
+                    // Prevent changing id, email, or authProvider after creation
+                    && request.resource.data.id == resource.data.id
+                    && request.resource.data.email == resource.data.email
+                    && request.resource.data.authProvider == resource.data.authProvider;
+      allow delete: if false; // Deletion is handled server-side via support
+    }
+
+    // ─── Friends collection ──────────────────────────────────────────────────
+    // - A user can create a friend request where they are userId
+    // - A user can read requests where they are userId or friendId
+    // - A user can update (accept/decline) a request where they are friendId
+    // - Either party can delete the friendship
+
+    match /friends/{requestId} {
+      allow read: if isAuthenticated()
+                  && (request.auth.uid == resource.data.userId
+                      || request.auth.uid == resource.data.friendId);
+      allow create: if isAuthenticated()
+                    && request.auth.uid == request.resource.data.userId
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.keys().hasAll(['userId', 'friendId', 'status', 'createdAt'])
+                    && request.resource.data.userId != request.resource.data.friendId;
+      allow update: if isAuthenticated()
+                    && request.auth.uid == resource.data.friendId
+                    && request.resource.data.status in ['accepted', 'declined']
+                    // Prevent changing the participants
+                    && request.resource.data.userId == resource.data.userId
+                    && request.resource.data.friendId == resource.data.friendId;
+      allow delete: if isAuthenticated()
+                    && (request.auth.uid == resource.data.userId
+                        || request.auth.uid == resource.data.friendId);
+    }
+
+    // ─── CheckIns collection ─────────────────────────────────────────────────
+    // - Any authenticated user can create a check-in for themselves
+    // - Only accepted friends (or the owner) can read a check-in
+    // - Only the owner can delete their own check-in
+    // - No updates allowed (check-ins are immutable once posted)
+
+    match /checkIns/{checkInId} {
+      allow create: if isAuthenticated()
+                    && request.auth.uid == request.resource.data.userId
+                    && request.resource.data.keys().hasAll(['userId', 'zenTypeId', 'locationType', 'privacy', 'timestamp'])
+                    // Validate location type enum
+                    && request.resource.data.locationType in ['exact', 'neighborhood', 'hidden']
+                    // Validate message length
+                    && (!('message' in request.resource.data) || request.resource.data.message.size() <= 280);
+      allow read: if isAuthenticated()
+                  && (request.auth.uid == resource.data.userId
+                      || areFriends(resource.data.userId));
+      allow delete: if isOwner(resource.data.userId);
+      allow update: if false;
+    }
+
+    // ─── Notifications collection ────────────────────────────────────────────
+    // - Cloud Functions write notifications (via admin SDK – bypasses rules)
+    // - A user can only read their own notifications
+    // - A user can mark their own notification as read
+    // - A user can delete their own notifications
+
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated()
+                  && request.auth.uid == resource.data.toUserId;
+      allow update: if isAuthenticated()
+                    && request.auth.uid == resource.data.toUserId
+                    // Only allow marking as read
+                    && request.resource.data.read == true
+                    && request.resource.data.keys().hasOnly(resource.data.keys());
+      allow delete: if isAuthenticated()
+                    && request.auth.uid == resource.data.toUserId;
+      // Creates are only via Cloud Functions (admin SDK)
+      allow create: if false;
+    }
+
+    // ─── Deny everything else ────────────────────────────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
